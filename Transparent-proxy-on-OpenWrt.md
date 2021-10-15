@@ -1,7 +1,9 @@
+## Introduction
 The following guide is based on [official OpenWrt 21.02.0](https://firmware-selector.openwrt.org/?version=21.02.0) with a working [`opkg`](https://openwrt.org/docs/guide-user/additional-software/opkg#adjust_repositories) and [SSH](https://openwrt.org/docs/guide-quick-start/sshadministration) connection.
 
 The core idea of this setup is to use [redsocks](https://github.com/darkk/redsocks) to sit in front of [Geph4](https://github.com/docker-geph/geph4) to work as a transparent proxy. Then configure dnsmasq to add [gfwlist](https://github.com/gfwlist/gfwlist) domains into a ipset rule so iptables can forward those packets to our proxy. We will also deal with DNS pollution so dnsmasq can set the right IP address.
 
+## Preparation
 First we need to do a little bootstrapping. We will generate our ipset rules using [gfwlist2dnsmasq](https://github.com/cokebar/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
 ```sh
 mkdir /etc/dnsmasq.d
@@ -9,6 +11,7 @@ printf "server=/githubusercontent.com/127.0.0.1#5353\nipset=/githubusercontent.c
 echo "conf-dir=/etc/dnsmasq.d" >> /etc/dnsmasq.conf
 ```
 
+## Package installation
 Now we will install some necessary packages. Note that the `dnsmasq` shipped with OpenWrt does not support ipset so we will need to replace it 
 ```sh
 opkg update
@@ -25,6 +28,7 @@ opkg install /tmp/dnsmasq-full.ipk
 rm /tmp/dnsmasq-full.ipk
 ```
 
+## Set up Geph4
 Now we need to set up [Geph4](https://github.com/docker-geph/geph4) up and going. Note we didn't install [luci-app-dockerman](https://www.google.com/search?q=luci-app-dockerman) in previous step. Currently there is [an issue](https://forum.openwrt.org/t/snapshot-cgroup-options-break-docker/102531/3) preventing container created in luci-app-dockerman from running. We will use docker-compose instead, which is the recommended way from [docker-geph](https://github.com/docker-geph).
 ```sh
 mkdir /root/geph4
@@ -53,6 +57,7 @@ OPTIONS="--dns-listen 0.0.0.0:5353 --socks5-listen 0.0.0.0:9909 ...
 ```
 To work around DNS pollution, we will use Geph4 as the upstream DNS server, which is not on by default. We also need to expose our socks5 port for redsocks. If you want to change the port, you need to change `/root/docker-compose.yml` as well as `/etc/dnsmasq.d/gfwlist.conf`.
 
+## Set up redsocks
 Turn Geph4 back on with `docker start geph4` and we can set redsocks as a transparent proxy. Below is the minimum setting for redsocks to work.
 ```
 cat << EOF > /etc/redsocks.conf
@@ -72,6 +77,7 @@ EOF
 ```
 You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.conf.example). Remember to change `local_ip` to match your `br-lan`'s IP address so you are only serving that interface. If you have multiple interfaces you want to provide service you can add more `redsocks` section with different `local_ip`, or with `local_ip = 0.0.0.0`, which is not recommended.
 
+## Set up iptables
 Finally we can now configure iptables to forward our requests.
 ```
 cat << EOF >> /etc/firewall.user
@@ -83,6 +89,7 @@ EOF
 ```
 Beware in `OUTPUT` rule we use `DNAT` instead of `REDIRECT`. This is because request originated from OpenWrt will have `SRC` specified as WAN IP, which will be rejected by redsocks if we use `REDIRECT`.
 
+## Set up gfwlist2dnsmasq
 Now we have set up our transparent proxy. We will test it by installing `gfwlist2dnsmasq`.
 ```sh
 mkdir -p /usr/local/bin
@@ -93,6 +100,7 @@ chmod +x /usr/local/bin/gfwlist2dnsmasq.sh
 ```
 If everything goes right you have gfwlist installed.
 
+## Add cron job for gfwlist2dnsmasq
 Also set up a cron job to update the list automatically.
 ```sh
 echo "@daily /usr/local/bin/gfwlist2dnsmasq.sh -p 5353 -s gfwlist -o /tmp/gfwlist.conf && mv /tmp/gfwlist.conf /etc/dnsmasq.d/gfwlist.conf && /etc/init.d/dnsmasq restart" >> /etc/crontabs/root
