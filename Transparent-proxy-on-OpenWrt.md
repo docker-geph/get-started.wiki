@@ -1,0 +1,104 @@
+The following guide is based on [official OpenWrt 21.02.0](https://firmware-selector.openwrt.org/?version=21.02.0) with a working [`opkg`](https://openwrt.org/docs/guide-user/additional-software/opkg#adjust_repositories) and [SSH](https://openwrt.org/docs/guide-quick-start/sshadministration) connection.
+
+The core idea of this setup is to use [redsocks](https://github.com/darkk/redsocks) to sit in front of [Geph4](https://github.com/docker-geph/geph4) to work as a transparent proxy. Then configure dnsmasq to add [gfwlist](https://github.com/gfwlist/gfwlist) domains into a ipset rule so iptables can forward those packets to our proxy. We will also deal with DNS pollution so dnsmasq can set the right IP address.
+
+First we need to do a little bootstrapping. We will generate our ipset rules using [gfwlist2dnsmasq](https://github.com/cokebar/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
+```sh
+mkdir /etc/dnsmasq.d
+printf "server=/githubusercontent.com/127.0.0.1#5353\nipset=/githubusercontent.com/gfwlist" > /etc/dnsmasq.d/gfwlist.conf
+echo "conf-dir=/etc/dnsmasq.d" >> /etc/dnsmasq.conf
+```
+
+Now we will install some necessary packages. Note that the `dnsmasq` shipped with OpenWrt does not support ipset so we will need to replace it 
+```sh
+opkg update
+opkg install nano dnsmasq-full ipset docker-compose dockerd redsocks coreutils-base64
+# You will see an error that tells you opkg cannot replace dnsmasq with dnsmasq-full.
+# This is normal. What we did here is to actually install dnsmasq-full's dependency.
+# Now scroll up and find your dnsmasq-full's download link. For example:
+# Downloading https://downloads.openwrt.org/releases/21.02.0/packages/x86_64/base/dnsmasq-full_2.85-8_x86_64.ipk
+# We will now manually install dnsmasq-full.
+# REMEMBER TO REPLACE URL WITH YOUR OWN! We will not cover how to recovery OpenWrt without dnsmasq here.
+wget -O /tmp/dnsmasq-full.ipk https://downloads.openwrt.org/releases/21.02.0/packages/x86_64/base/dnsmasq-full_2.85-8_x86_64.ipk
+opkg remove dnsmasq
+opkg install /tmp/dnsmasq-full.ipk
+rm /tmp/dnsmasq-full.ipk
+```
+
+Now we need to set up [Geph4](https://github.com/docker-geph/geph4) up and going. Note we didn't install [luci-app-dockerman](https://www.google.com/search?q=luci-app-dockerman) in previous step. Currently there is [an issue](https://forum.openwrt.org/t/snapshot-cgroup-options-break-docker/102531/3) preventing container created in luci-app-dockerman from running. We will use docker-compose instead, which is the recommended way from [docker-geph](https://github.com/docker-geph).
+```sh
+mkdir /root/geph4
+cat << EOF > /root/docker-compose.yml
+services:
+  geph4:
+    image: dockergeph/geph4
+    container_name: geph4
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - /root/geph4:/config
+    ports:
+      - 9909:9909
+      - 5353:5353/udp
+    restart: unless-stopped
+EOF
+docker-compose up -d -f /root/docker-compose.yml
+docker stop geph4
+```
+Now the sample config file is copied to `/root/geph4/geph4.conf`. Currently service auto reloading is not working correctly, so you need to stop the container before change the configuration. Open the file with `nano /root/geph4/geph4.conf` and change it the way you like. However, two options are required.
+```
+...
+OPTIONS="--dns-listen 0.0.0.0:5353 --socks5-listen 0.0.0.0:9909 ...
+...
+```
+To work around DNS pollution, we will use Geph4 as the upstream DNS server, which is not on by default. We also need to expose our socks5 port for redsocks. If you want to change the port, you need to change `/root/docker-compose.yml` as well as `/etc/dnsmasq.d/gfwlist.conf`.
+
+Turn Geph4 back on with `docker start geph4` and we can set redsocks as a transparent proxy. Below is the minimum setting for redsocks to work.
+```
+cat << EOF > /etc/redsocks.conf
+base {
+        log_debug = on;
+        log_info = on;
+        // log = "file:/var/log/redsocks.log";
+        daemon = on;
+        redirector = iptables;
+}
+
+redsocks {
+        local_ip = 192.168.1.1;
+        local_port = 12345;
+        ip = 127.0.0.1;
+        port = 9909;
+        type = socks5;
+}
+EOF
+/etc/init.d/redsocks restart
+```
+You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.conf.example). Remember to change `local_ip` to match your `br-lan`'s IP address so you are only serving that interface. If you have multiple interfaces you want to provide service you can add more `redsocks` section with different `local_ip`, or with `local_ip = 0.0.0.0`, which is not recommended.
+
+Finally we can now configure iptables to forward our requests.
+```
+cat << EOF >> /etc/firewall.user
+ipset create gfwlist hash:ip
+iptables -t nat -A PREROUTING -p tcp -m set --match-set gfwlist dst -j REDIRECT --to-port 12345
+iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.11.1:12345
+EOF
+/etc/init.d/firewall restart
+```
+Beware in `OUTPUT` rule we use `DNAT` instead of `REDIRECT`. This is because request originated from OpenWrt will have `SRC` specified as WAN IP, which will be rejected by redsocks if we use `REDIRECT`.
+
+Now we have set up our transparent proxy. We will test it by installing `gfwlist2dnsmasq`.
+```sh
+mkdir -p /usr/local/bin
+wget -O /usr/local/bin/gfwlist2dnsmasq.sh https://raw.githubusercontent.com/cokebar/gfwlist2dnsmasq/master/gfwlist2dnsmasq.sh
+chmod +x /usr/local/bin/gfwlist2dnsmasq.sh
+gfwlist2dnsmasq.sh -p 5353 -s gfwlist -o /etc/dnsmasq.d/gfwlist.conf
+/etc/init.d/dnsmasq restart
+```
+If everything goes right you have gfwlist installed.
+
+Also set up a cron job to update the list automatically.
+```sh
+
+echo "@daily gfwlist2dnsmasq.sh -p 5353 -s gfwlist -o /tmp/gfwlist.conf && mv /tmp/gfwlist.conf /etc/dnsmasq.d/gfwlist.conf && /etc/init.d/dnsmasq restart" >> /etc/crontabs/root
+```
