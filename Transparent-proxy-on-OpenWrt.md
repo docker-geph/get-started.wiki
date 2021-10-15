@@ -57,13 +57,9 @@ Turn Geph4 back on with `docker start geph4` and we can set redsocks as a transp
 ```
 cat << EOF > /etc/redsocks.conf
 base {
-        log_debug = on;
-        log_info = on;
-        // log = "file:/var/log/redsocks.log";
         daemon = on;
         redirector = iptables;
 }
-
 redsocks {
         local_ip = 192.168.1.1;
         local_port = 12345;
