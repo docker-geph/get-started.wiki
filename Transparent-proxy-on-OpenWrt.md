@@ -57,6 +57,8 @@ OPTIONS="--dns-listen 0.0.0.0:5353 --socks5-listen 0.0.0.0:9909 ...
 ```
 To work around DNS pollution, we will use Geph4 as the upstream DNS server, which is not on by default. We also need to expose our socks5 port for redsocks. If you want to change the port, you need to change `/root/docker-compose.yml` as well as `/etc/dnsmasq.d/gfwlist.conf`.
 
+While docker makes deployment and upgrade easy, it is quite heavy on resource. Our basic setup idles at 239M memory and uses 342M on storage, which may not be available on your device. You can either download the latest binary from [here](https://github.com/docker-geph/geph4/releases) and configure it yourself, or set up [Extroot](https://openwrt.org/docs/guide-user/additional-software/extroot_configuration) if you are using a newer device with 512M ram but not enough of storage (like Linksys E8450 / Belkin RT3200).
+
 ## Set up redsocks
 Turn Geph4 back on with `docker start geph4` and we can set redsocks as a transparent proxy. Below is the minimum setting for redsocks to work.
 ```
