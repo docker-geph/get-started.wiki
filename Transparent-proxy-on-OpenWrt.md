@@ -57,8 +57,6 @@ OPTIONS="--dns-listen 0.0.0.0:5353 --socks5-listen 0.0.0.0:9909 ...
 ```
 To work around DNS pollution, we will use Geph4 as the upstream DNS server, which is not on by default. We also need to expose our socks5 port for redsocks. If you want to change the port, you need to change `/root/docker-compose.yml` as well as `/etc/dnsmasq.d/gfwlist.conf`.
 
-While docker makes deployment and upgrade easy, it is quite heavy on resource. Our basic setup idles at 239M memory and uses 342M on storage, which may not be available on your device. You can either download the latest binary from [here](https://github.com/docker-geph/geph4/releases) and configure it yourself, or set up [Extroot](https://openwrt.org/docs/guide-user/additional-software/extroot_configuration) if you are using a newer device with 512M ram but not enough of storage (like Linksys E8450 / Belkin RT3200).
-
 ## Set up redsocks
 Turn Geph4 back on with `docker start geph4` and we can set redsocks as a transparent proxy. Below is the minimum setting for redsocks to work.
 ```
@@ -107,3 +105,14 @@ Also set up a cron job to update the list automatically.
 ```sh
 echo "@daily /usr/local/bin/gfwlist2dnsmasq.sh -p 5353 -s gfwlist -o /tmp/gfwlist.conf && mv /tmp/gfwlist.conf /etc/dnsmasq.d/gfwlist.conf && /etc/init.d/dnsmasq restart" >> /etc/crontabs/root
 ```
+
+## Bonus chapter: what if I can't put Geph4 on my router?
+While docker makes deployment and upgrade easy, it is quite heavy on resource. Our basic setup idles at 239M memory and uses 342M on storage, which may not be available on your device.
+
+There are three ways to workaround this issue:
+
+1. First is to deploy Geph4 natively. You can download the latest binary from [here](https://github.com/docker-geph/geph4/releases) and configure it yourself. You will need to edit [`/etc/rc.local`](https://openwrt.org/docs/guide-user/base-system/notuci.config#etcrclocal) to launch Geph4 on boot, or create a service so it can [restart on failure](https://openwrt.org/docs/guide-developer/procd-init-scripts?s=procd_set_param%20respawn).
+
+2. Next is setting up [Extroot](https://openwrt.org/docs/guide-user/additional-software/extroot_configuration) if you are only short on storage. Some newer devices like Linksys E8450 / Belkin RT3200 has 512M memory but only 128M flash with a slow USB 2.0 port. Not a great NAS candidate but has everything to get a Extroot environment up and running.
+
+3. The final way is simply set Geph4 service externally. Many existing OpenWrt capable routers are running on MIPS, which is not only slow, but also not supported by one of [Geph4's dependency](https://github.com/briansmith/ring/issues/562), so no binary will be available. You can put Geph4 on a secondary SBC and keep existing network configuration untouched. In this case you need to change redsocks and ipset rules to pointing at the correct server.
