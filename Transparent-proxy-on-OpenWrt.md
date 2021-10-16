@@ -83,7 +83,7 @@ Finally we can now configure iptables to forward our requests.
 cat << EOF >> /etc/firewall.user
 ipset create gfwlist hash:ip
 iptables -t nat -A PREROUTING -p tcp -m set --match-set gfwlist dst -j REDIRECT --to-port 12345
-iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.11.1:12345
+iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.1.1:12345
 EOF
 /etc/init.d/firewall restart
 ```
