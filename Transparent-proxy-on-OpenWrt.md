@@ -95,7 +95,7 @@ Now we have set up our transparent proxy. We will test it by installing `gfwlist
 mkdir -p /usr/local/bin
 wget -O /usr/local/bin/gfwlist2dnsmasq.sh https://raw.githubusercontent.com/cokebar/gfwlist2dnsmasq/master/gfwlist2dnsmasq.sh
 chmod +x /usr/local/bin/gfwlist2dnsmasq.sh
-/usr/local/bin/gfwlist2dnsmasq.sh -p 5353 -s gfwlist -o /etc/dnsmasq.d/gfwlist.conf
+/usr/local/bin/gfwlist2dnsmasq.sh -d 127.0.0.1 -p 5353 -s gfwlist -o /etc/dnsmasq.d/gfwlist.conf
 /etc/init.d/dnsmasq restart
 ```
 If everything goes right you have gfwlist installed.
@@ -103,7 +103,7 @@ If everything goes right you have gfwlist installed.
 ## Add cron job for gfwlist2dnsmasq
 Also set up a cron job to update the list automatically.
 ```sh
-echo "@daily /usr/local/bin/gfwlist2dnsmasq.sh -p 5353 -s gfwlist -o /tmp/gfwlist.conf && mv /tmp/gfwlist.conf /etc/dnsmasq.d/gfwlist.conf && /etc/init.d/dnsmasq restart" >> /etc/crontabs/root
+echo "@daily /usr/local/bin/gfwlist2dnsmasq.sh -d 127.0.0.1 -p 5353 -s gfwlist -o /tmp/gfwlist.conf && mv /tmp/gfwlist.conf /etc/dnsmasq.d/gfwlist.conf && /etc/init.d/dnsmasq restart" >> /etc/crontabs/root
 ```
 
 ## Bonus chapter: what if I can't put Geph4 on my router?
