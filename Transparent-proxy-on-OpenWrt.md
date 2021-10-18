@@ -75,19 +75,19 @@ redsocks {
 EOF
 /etc/init.d/redsocks restart
 ```
-You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.conf.example). Remember to change `local_ip` to match your `br-lan`'s IP address so you are only serving that interface. If you have multiple interfaces you want to provide service you can add more `redsocks` section with different `local_ip`, or with `local_ip = 0.0.0.0`, which is not recommended.
+You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.conf.example). Remember to change `local_ip` to match the interface's IP address that you are intended to have transparent proxy, for example `br-lan`. You can have multiple `redsocks` section for each interface you have with different `local_ip`, or using iptables to forward your packet, which is what we are going to do. Note `127.0.0.1` does not seem to work as a valid `local_ip`.
 
 ## Set up iptables
 Finally we can now configure iptables to forward our requests.
 ```
 cat << EOF >> /etc/firewall.user
 ipset create gfwlist hash:ip
-iptables -t nat -A PREROUTING -p tcp -m set --match-set gfwlist dst -j REDIRECT --to-port 12345
+iptables -t nat -A PREROUTING -i br-lan -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.1.1:12345
 iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.1.1:12345
 EOF
 /etc/init.d/firewall restart
 ```
-Beware in `OUTPUT` rule we use `DNAT` instead of `REDIRECT`. This is because request originated from OpenWrt will have `SRC` specified as WAN IP, which will be rejected by redsocks if we use `REDIRECT`.
+Beware we use `DNAT` instead of `REDIRECT` like what most other guides are suggesting. This is because request originated from OpenWrt (`OUTPUT` chain) or from other interfaces (`PREROUTING` chain) will have different `SRC` IP, which will be rejected by redsocks if we use `REDIRECT`.
 
 ## Set up gfwlist2dnsmasq
 Now we have set up our transparent proxy. We will test it by installing `gfwlist2dnsmasq`.
