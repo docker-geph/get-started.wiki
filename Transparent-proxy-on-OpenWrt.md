@@ -7,7 +7,7 @@ The core idea of this setup is to use [redsocks](https://github.com/darkk/redsoc
 First we need to do a little bootstrapping. We will generate our ipset rules using [gfwlist2dnsmasq](https://github.com/cokebar/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
 ```sh
 mkdir /etc/dnsmasq.d
-printf "server=/githubusercontent.com/127.0.0.1#5353\nipset=/githubusercontent.com/gfwlist\nserver=/github.com/127.0.0.1#5353\nipset=/github.com/gfwlist" > /etc/dnsmasq.d/gfwlist.conf
+printf "server=/githubusercontent.com/127.0.0.1#5353\nipset=/githubusercontent.com/gfwlist\nserver=/github.com/127.0.0.1#5353\nipset=/github.com/gfwlist" > /etc/dnsmasq.d/github.conf
 echo "conf-dir=/etc/dnsmasq.d" >> /etc/dnsmasq.conf
 ```
 
