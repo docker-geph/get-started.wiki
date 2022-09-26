@@ -3,20 +3,16 @@ The following guide is based on [official OpenWrt 22.03.0](https://firmware-sele
 
 The core idea of this setup is to use [redsocks](https://github.com/darkk/redsocks) to sit in front of [Geph4](https://github.com/docker-geph/geph4) to work as a transparent proxy. Then configure dnsmasq to add [gfwlist](https://github.com/gfwlist/gfwlist) domains into a ipset rule so iptables can forward those packets to our proxy. We will also deal with DNS pollution so dnsmasq can set the right IP address.
 
-## Preparation
-First we need to do a little bootstrapping. We will generate our ipset rules using [gfwlist2dnsmasq](https://github.com/docker-geph/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
-```sh
-mkdir /etc/dnsmasq.d
-printf "server=/githubusercontent.com/127.0.0.1#5053\nipset=/githubusercontent.com/gfwlist\nserver=/github.com/127.0.0.1#5053\nipset=/github.com/gfwlist" > /etc/dnsmasq.d/github.conf
-uci set dhcp.@dnsmasq[0].confdir="/etc/dnsmasq.d"
-uci commit
-```
-
 ## Package installation
-Now we will install some necessary packages. Note that the `dnsmasq` shipped with OpenWrt does not support ipset or nftset, and `dnsmasq-full` only support ipset so far:
+First we will install some necessary packages. Note that the `dnsmasq` shipped with OpenWrt does not support ipset or nftset, and `dnsmasq-full` only support ipset so far. This forces us to install the legacy tools:
 ```sh
 opkg update
-opkg install dnsmasq-full redsocks coreutils-base64 https-dns-proxy ipset iptables-nft nano docker-compose dockerd 
+opkg install dnsmasq-full redsocks coreutils-base64 luci-app-https-dns-proxy ipset iptables-nft nano dockerd docker-compose
+# Disable global https-dns-proxy
+uci set https-dns-proxy.config.force_dns=0
+uci set https-dns-proxy.config.update_dnsmasq_config='-'
+uci commit
+service https-dns-proxy restart
 # You will see an error that tells you opkg cannot replace dnsmasq with dnsmasq-full.
 # This is normal. What we did here is to actually install dnsmasq-full's dependency.
 # Now scroll up and find your dnsmasq-full's download link. For example:
@@ -26,13 +22,24 @@ opkg install dnsmasq-full redsocks coreutils-base64 https-dns-proxy ipset iptabl
 wget -O /tmp/dnsmasq-full.ipk https://downloads.openwrt.org/releases/22.03.0/packages/x86_64/base/dnsmasq-full_2.86-14_x86_64.ipk
 opkg remove dnsmasq
 opkg install /tmp/dnsmasq-full.ipk
-rm /tmp/dnsmasq-full.ipk
-rm /etc/config/dhcp-opkg /etc/dnsmasq.conf-opkg
+rm /tmp/dnsmasq-full.ipk /etc/config/dhcp-opkg
 ```
 
 ## Set up Geph4
-Now we need to set up [Geph4](https://github.com/docker-geph/geph4) up and going. Note we didn't install [luci-app-dockerman](https://www.google.com/search?q=luci-app-dockerman) in previous step. Currently there is [an issue](https://forum.openwrt.org/t/snapshot-cgroup-options-break-docker/102531/3) preventing container created in luci-app-dockerman from running. We will use docker-compose instead, which is the recommended way from [docker-geph](https://github.com/docker-geph).
+Now we need to set up [Geph4](https://github.com/docker-geph/geph4) up and going. We will use docker-compose, which is the recommended way from [docker-geph](https://github.com/docker-geph).
 ```sh
+# And add the 2 fixes from: https://forum.openwrt.org/t/nftables-vs-dockerd/132588/8
+# and https://forum.openwrt.org/t/no-internet-access-from-docker-continers-hosted-on-openwrt/136848/10
+service dockerd stop
+service dockerd ucidel docker0
+service dockerd boot
+uci add firewall forwarding
+uci set firewall.@forwarding[1].src='docker'
+uci set firewall.@forwarding[1].dest='wan'
+uci set dockerd.firewall.extra_iptables_args='--match conntrack ! --ctstate RELATED,ESTABLISHED'
+uci commit
+service firewall restart
+service dockerd restart
 cat << EOF > /root/docker-compose.yml
 services:
   geph4:
@@ -43,22 +50,26 @@ services:
       - PGID=1000
       - TZ=Asia/Shanghai
     volumes:
-      - /root/geph4.conf:/config/geph4.conf
+      - /root/geph4:/config
     ports:
       - 9909:9909
       - 9910:9910
       - 5055:5053/udp
+    network_mode: bridge
     restart: unless-stopped
 EOF
-docker-compose up -d -f /root/docker-compose.yml
+cd /root
+docker-compose up -d
 ```
-Now the sample config file is copied to `/root/geph4.conf`. Open the file with `nano /root/geph4.conf` and change it the way you like. However, the following options are recommended.
+Now the sample config file is copied to `/root/geph4/geph4.conf`. Open the file with `nano /root/geph4/geph4.conf` and change it the way you like. However, the following options are recommended.
 ```
 ...
 OPTIONS="--dns-listen 0.0.0.0:5053 --socks5-listen 0.0.0.0:9909 --http-listen 0.0.0.0:9910 ...
 ...
 ```
 To work around DNS pollution, we will use `https-dns-proxy` to provide DNS services over Geph4's socks5 connection. However, we can still expose Geph4's builtin proxied DNS for troubleshooting. We also need to expose our socks5 port for `redsocks`, so `--socks5-listen 0.0.0.0:9909` is mandatory. We also expose http proxy for programs without socks5 support to force them using proxy temporarily. If you want to change the port, you need to update `/root/docker-compose.yml` as well as `/etc/dnsmasq.d/*.conf`.
+
+You can test your connection within OpenWrt by running `https_proxy=socks5h://172.17.0.2:9909 curl https://google.com`. Require curl installation since DNS is currently not work, and wget does not support socks5h protocol.
 
 ## Set up redsocks
 Now we can set redsocks as a transparent proxy. Below is the minimum setting for redsocks to work.
@@ -71,12 +82,12 @@ base {
 redsocks {
         local_ip = 192.168.1.1;
         local_port = 12345;
-        ip = 127.0.0.1;
+        ip = 172.17.0.2;
         port = 9909;
         type = socks5;
 }
 EOF
-/etc/init.d/redsocks restart
+service redsocks start
 ```
 You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.conf.example). Remember to change `local_ip` to match the interface's IP address that you are intended to have transparent proxy, for example `br-lan`. You can have multiple `redsocks` section for each interface you have with different `local_ip`, or using iptables to forward your packet, which is what we are going to do. Note `127.0.0.1` does not seem to work as a valid `local_ip`.
 
@@ -89,14 +100,27 @@ iptables -t nat -A PREROUTING -i br-lan -p tcp -m set --match-set gfwlist dst -j
 iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.1.1:12345
 EOF
 uci add firewall include
-uci set firewall.include.enable=1
-uci set firewall.include.type=script
-uci set firewall.include.path=/etc/firewall.user
-uci set firewall.include.fw4_compatible=1
+uci set firewall.@include[0].type=script
+uci set firewall.@include[0].path=/etc/firewall.user
+uci set firewall.@include[0].fw4_compatible=1
 uci commit
-/etc/init.d/firewall restart
+service firewall restart
 ```
 Beware we use `DNAT` instead of `REDIRECT` like what most other guides are suggesting. This is because request originated from OpenWrt (`OUTPUT` chain) or from other interfaces (`PREROUTING` chain) will have different `SRC` IP, which will be rejected by redsocks if we use `REDIRECT`.
+
+## bootstrap DNS
+First we need to do a little bootstrapping. We will generate our ipset rules using [gfwlist2dnsmasq](https://github.com/docker-geph/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
+```sh
+mkdir /etc/dnsmasq.d
+printf "server=/githubusercontent.com/127.0.0.1#5053\nipset=/githubusercontent.com/gfwlist\nserver=/github.com/127.0.0.1#5053\nipset=/github.com/gfwlist" > /etc/dnsmasq.d/github.conf
+uci set dhcp.@dnsmasq[0].confdir="/etc/dnsmasq.d"
+uci set https-dns-proxy.@https-dns-proxy[1].proxy_server='socks5h://172.17.0.2:9909'
+uci commit
+service dnsmasq restart
+service https-dns-proxy restart
+```
+
+You can install drill and run `drill @192.168.1.1 -p 5053 github.com` & `drill @192.168.1.1 github.com` to make sure DNS is now working. You can try changing the Resolver for the last entry (the one with port 5053) if the default one (Google) is not working for you.
 
 ## Set up gfwlist2dnsmasq
 Now we have set up our transparent proxy. We will test it by installing `gfwlist2dnsmasq`.
@@ -105,14 +129,14 @@ mkdir -p /usr/local/bin
 wget -O /usr/local/bin/gfwlist2dnsmasq.sh https://raw.githubusercontent.com/docker-geph/gfwlist2dnsmasq/master/gfwlist2dnsmasq.sh
 chmod +x /usr/local/bin/gfwlist2dnsmasq.sh
 /usr/local/bin/gfwlist2dnsmasq.sh -s gfwlist -o /etc/dnsmasq.d/gfwlist.conf
-/etc/init.d/dnsmasq restart
+service dnsmasq restart
 ```
 If everything goes right you have gfwlist installed.
 
 ## Add cron job for gfwlist2dnsmasq
 Also set up a cron job to update the list automatically.
 ```sh
-echo "0 0 * * * sh /usr/local/bin/gfwlist2dnsmasq.sh -d 127.0.0.1 -p 5053 -s gfwlist --exclude-domain-file /root/whitelist.conf --extra-domain-file /root/gfwlist.conf -o /etc/dnsmasq.d/gfwlist.conf && /etc/init.d/dnsmasq restart" >> /etc/crontabs/root
+echo "0 0 * * * sh /usr/local/bin/gfwlist2dnsmasq.sh -d 127.0.0.1 -p 5053 -s gfwlist --exclude-domain-file /root/whitelist.conf --extra-domain-file /root/gfwlist.conf -o /etc/dnsmasq.d/gfwlist.conf && service dnsmasq restart" >> /etc/crontabs/root
 ```
 
 ## Appendix A: .bash_profile
@@ -127,14 +151,14 @@ gfwlist() {
 redsocks() {
     nano /etc/redsocks.conf
     # redsocks restart is not very reliable
-    /etc/init.d/redsocks stop
+    service redsocks stop
     sleep 1
-    /etc/init.d/redsocks start
+    service redsocks start
 }
 
 httpsdns() {
     nano /etc/config/https-dns-proxy
-    /etc/init.d/https-dns-proxy restart
+    service https-dns-proxy restart
 }
 
 isgfwed() {
@@ -142,13 +166,13 @@ isgfwed() {
 }
 
 restart_proxy() {
-    /etc/init.d/redsocks stop
-    /etc/init.d/https-dns-proxy stop
-    /etc/init.d/dnsmasq stop
+    service redsocks stop
+    service https-dns-proxy stop
+    service dnsmasq stop
     sleep 1
-    /etc/init.d/dnsmasq start
-    /etc/init.d/https-dns-proxy start
-    /etc/init.d/redsocks start
+    service dnsmasq start
+    service https-dns-proxy start
+    service redsocks start
 }
 ```
 
