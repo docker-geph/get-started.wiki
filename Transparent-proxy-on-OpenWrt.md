@@ -108,13 +108,14 @@ service firewall restart
 ```
 Beware we use `DNAT` instead of `REDIRECT` like what most other guides are suggesting. This is because request originated from OpenWrt (`OUTPUT` chain) or from other interfaces (`PREROUTING` chain) will have different `SRC` IP, which will be rejected by redsocks if we use `REDIRECT`.
 
-## bootstrap DNS
+## Bootstrap DNS
 First we need to do a little bootstrapping. We will generate our ipset rules using [gfwlist2dnsmasq](https://github.com/docker-geph/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
 ```sh
 mkdir /etc/dnsmasq.d
 printf "server=/githubusercontent.com/127.0.0.1#5053\nipset=/githubusercontent.com/gfwlist\nserver=/github.com/127.0.0.1#5053\nipset=/github.com/gfwlist" > /etc/dnsmasq.d/github.conf
 uci set dhcp.@dnsmasq[0].confdir="/etc/dnsmasq.d"
 uci set https-dns-proxy.@https-dns-proxy[1].proxy_server='socks5h://172.17.0.2:9909'
+uci set https-dns-proxy.@https-dns-proxy[1].listen_addr='0.0.0.0'
 uci commit
 service dnsmasq restart
 service https-dns-proxy restart
