@@ -31,7 +31,7 @@ Now we need to set up [Geph4](https://github.com/docker-geph/geph4) up and going
 # And add the 2 fixes from: https://forum.openwrt.org/t/nftables-vs-dockerd/132588/8
 # and https://forum.openwrt.org/t/no-internet-access-from-docker-continers-hosted-on-openwrt/136848/10
 service dockerd stop
-service dockerd ucidel docker0
+service dockerd ucidel
 service dockerd boot
 uci add firewall forwarding
 uci set firewall.@forwarding[-1].src='docker'
