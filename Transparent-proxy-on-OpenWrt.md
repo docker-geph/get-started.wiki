@@ -34,8 +34,8 @@ service dockerd stop
 service dockerd ucidel docker0
 service dockerd boot
 uci add firewall forwarding
-uci set firewall.@forwarding[1].src='docker'
-uci set firewall.@forwarding[1].dest='wan'
+uci set firewall.@forwarding[-1].src='docker'
+uci set firewall.@forwarding[-1].dest='wan'
 uci set dockerd.firewall.extra_iptables_args='--match conntrack ! --ctstate RELATED,ESTABLISHED'
 uci commit
 service firewall restart
@@ -87,6 +87,8 @@ redsocks {
         type = socks5;
 }
 EOF
+service redsocks stop
+sleep 1
 service redsocks start
 ```
 You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.conf.example). Remember to change `local_ip` to match the interface's IP address that you are intended to have transparent proxy, for example `br-lan`. You can have multiple `redsocks` section for each interface you have with different `local_ip`, or using iptables to forward your packet, which is what we are going to do. Note `127.0.0.1` does not seem to work as a valid `local_ip`.
@@ -100,9 +102,9 @@ iptables -t nat -A PREROUTING -i br-lan -p tcp -m set --match-set gfwlist dst -j
 iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.1.1:12345
 EOF
 uci add firewall include
-uci set firewall.@include[0].type=script
-uci set firewall.@include[0].path=/etc/firewall.user
-uci set firewall.@include[0].fw4_compatible=1
+uci set firewall.@include[-1].type=script
+uci set firewall.@include[-1].path=/etc/firewall.user
+uci set firewall.@include[-1].fw4_compatible=1
 uci commit
 service firewall restart
 ```
@@ -113,7 +115,7 @@ First we need to do a little bootstrapping. We will generate our ipset rules usi
 ```sh
 mkdir /etc/dnsmasq.d
 printf "server=/githubusercontent.com/127.0.0.1#5053\nipset=/githubusercontent.com/gfwlist\nserver=/github.com/127.0.0.1#5053\nipset=/github.com/gfwlist" > /etc/dnsmasq.d/github.conf
-uci set dhcp.@dnsmasq[0].confdir="/etc/dnsmasq.d"
+uci set dhcp.@dnsmasq[-1].confdir="/etc/dnsmasq.d"
 uci set https-dns-proxy.@https-dns-proxy[1].proxy_server='socks5h://172.17.0.2:9909'
 uci set https-dns-proxy.@https-dns-proxy[1].listen_addr='0.0.0.0'
 uci commit
