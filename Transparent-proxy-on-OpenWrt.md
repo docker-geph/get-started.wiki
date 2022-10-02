@@ -131,6 +131,8 @@ Now we have set up our transparent proxy. We will test it by installing `gfwlist
 ```sh
 mkdir -p /usr/local/bin
 wget -O /usr/local/bin/gfwlist2dnsmasq.sh https://raw.githubusercontent.com/docker-geph/gfwlist2dnsmasq/master/gfwlist2dnsmasq.sh
+# Alternatively: https_proxy=http://172.17.0.2:9910 curl -L https://raw.githubusercontent.com/docker-geph/gfwlist2dnsmasq/master/gfwlist2dnsmasq.sh > /usr/local/bin/gfwlist2dnsmasq.sh
+# However, wget should work if everything is right.
 chmod +x /usr/local/bin/gfwlist2dnsmasq.sh
 /usr/local/bin/gfwlist2dnsmasq.sh -s gfwlist -o /etc/dnsmasq.d/gfwlist.conf
 service dnsmasq restart
