@@ -16,6 +16,7 @@ service https-dns-proxy restart
 # Actually replace dnsmasq
 cd /tmp
 opkg download dnsmasq-full
+cd ~
 opkg remove dnsmasq
 opkg install /tmp/dnsmasq-full*.ipk
 rm /tmp/dnsmasq-full*.ipk /etc/config/dhcp-opkg
