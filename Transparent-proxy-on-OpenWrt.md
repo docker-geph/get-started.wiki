@@ -57,6 +57,10 @@ services:
 EOF
 cd /root
 docker-compose up -d
+# This script needs some work as OpenWrt 22.03.0 is not working very well with docker right now.
+# If you run `docker exec -it geph4 ping bing.com` and it is not working,
+# your docker container is also not getting the internet connection to connect to your hosted geph4 server.
+# Currently the workaround is to reboot the router.
 ```
 Now the sample config file is copied to `/root/geph4/geph4.conf`. Open the file with `nano /root/geph4/geph4.conf` and change it the way you like. However, the following options are recommended.
 ```
