@@ -119,6 +119,7 @@ printf "server=/githubusercontent.com/127.0.0.1#5053\nipset=/githubusercontent.c
 uci set dhcp.@dnsmasq[-1].confdir="/etc/dnsmasq.d"
 uci set https-dns-proxy.@https-dns-proxy[1].proxy_server='socks5h://172.17.0.2:9909'
 uci set https-dns-proxy.@https-dns-proxy[1].listen_addr='0.0.0.0'
+# If you are in China you might also want to try different DNS provider
 uci commit
 service dnsmasq restart
 service https-dns-proxy restart
