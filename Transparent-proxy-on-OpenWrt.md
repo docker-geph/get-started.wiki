@@ -13,16 +13,12 @@ uci set https-dns-proxy.config.force_dns=0
 uci set https-dns-proxy.config.update_dnsmasq_config='-'
 uci commit
 service https-dns-proxy restart
-# You will see an error that tells you opkg cannot replace dnsmasq with dnsmasq-full.
-# This is normal. What we did here is to actually install dnsmasq-full's dependency.
-# Now scroll up and find your dnsmasq-full's download link. For example:
-# Downloading https://downloads.openwrt.org/releases/22.03.0/packages/x86_64/base/dnsmasq-full_2.86-14_x86_64.ipk
-# We will now manually install dnsmasq-full.
-# REMEMBER TO REPLACE URL WITH YOUR OWN! We will not cover how to recovery OpenWrt without dnsmasq here.
-wget -O /tmp/dnsmasq-full.ipk https://downloads.openwrt.org/releases/22.03.0/packages/x86_64/base/dnsmasq-full_2.86-14_x86_64.ipk
+# Actually replace dnsmasq
+cd /tmp
+opkg download dnsmasq-full
 opkg remove dnsmasq
-opkg install /tmp/dnsmasq-full.ipk
-rm /tmp/dnsmasq-full.ipk /etc/config/dhcp-opkg
+opkg install /tmp/dnsmasq-full*.ipk
+rm /tmp/dnsmasq-full*.ipk /etc/config/dhcp-opkg
 ```
 
 ## Set up Geph4
