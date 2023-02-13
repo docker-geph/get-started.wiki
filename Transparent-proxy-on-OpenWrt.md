@@ -1,18 +1,22 @@
 ## Introduction
-The following guide is based on [official OpenWrt 22.03.0](https://firmware-selector.openwrt.org/?version=22.03.0) with a working [`opkg`](https://openwrt.org/docs/guide-user/additional-software/opkg#adjust_repositories) and [SSH](https://openwrt.org/docs/guide-quick-start/sshadministration) connection.
+The following guide is based on [official OpenWrt 22.03.3](https://firmware-selector.openwrt.org/?version=22.03.3) with a working [`opkg`](https://openwrt.org/docs/guide-user/additional-software/opkg#adjust_repositories) and [SSH](https://openwrt.org/docs/guide-quick-start/sshadministration) connection.
 
 The core idea of this setup is to use [redsocks](https://github.com/darkk/redsocks) to sit in front of [Geph4](https://github.com/docker-geph/geph4) to work as a transparent proxy. Then configure dnsmasq to add [gfwlist](https://github.com/gfwlist/gfwlist) domains into a ipset rule so iptables can forward those packets to our proxy. We will also deal with DNS pollution so dnsmasq can set the right IP address.
+
+This tutorial has been updated to better work with other socks5 proxies.
 
 ## Package installation
 First we will install some necessary packages. Note that the `dnsmasq` shipped with OpenWrt does not support ipset or nftset, and `dnsmasq-full` only support ipset so far. This forces us to install the legacy tools:
 ```sh
 opkg update
-opkg install dnsmasq-full redsocks coreutils-base64 luci-app-https-dns-proxy ipset iptables-nft nano dockerd docker-compose
+opkg install dnsmasq-full redsocks coreutils-base64 luci-app-https-dns-proxy ipset iptables-nft iptables-mod-nat-extra nano
 # Disable global https-dns-proxy
 uci set https-dns-proxy.config.force_dns=0
-uci set https-dns-proxy.config.update_dnsmasq_config='-'
+uci set https-dns-proxy.config.dnsmasq_config_update='-'
 uci commit
-service https-dns-proxy restart
+# Need to stop and start to reset dnsmasq settings
+service https-dns-proxy stop
+service https-dns-proxy start
 # Actually replace dnsmasq
 cd /tmp
 opkg download dnsmasq-full
@@ -22,58 +26,8 @@ opkg install /tmp/dnsmasq-full*.ipk
 rm /tmp/dnsmasq-full*.ipk /etc/config/dhcp-opkg
 ```
 
-## Set up Geph4
-Now we need to set up [Geph4](https://github.com/docker-geph/geph4) up and going. We will use docker-compose, which is the recommended way from [docker-geph](https://github.com/docker-geph).
-```sh
-# And add the 2 fixes from: https://forum.openwrt.org/t/nftables-vs-dockerd/132588/8
-# and https://forum.openwrt.org/t/no-internet-access-from-docker-continers-hosted-on-openwrt/136848/10
-service dockerd stop
-service dockerd ucidel
-service dockerd boot
-uci add firewall forwarding
-uci set firewall.@forwarding[-1].src='docker'
-uci set firewall.@forwarding[-1].dest='wan'
-uci set dockerd.firewall.extra_iptables_args='--match conntrack ! --ctstate RELATED,ESTABLISHED'
-uci commit
-service firewall restart
-service dockerd restart
-cat << EOF > /root/docker-compose.yml
-services:
-  geph4:
-    image: dockergeph/geph4:v4.5.2-alpha.2
-    container_name: geph4
-    environment:
-      - PUID=1000
-      - PGID=1000
-      - TZ=Asia/Shanghai
-    volumes:
-      - /root/geph4:/config
-    ports:
-      - 9909:9909
-      - 9910:9910
-      - 5055:5053/udp
-    network_mode: bridge
-    restart: unless-stopped
-EOF
-cd /root
-docker-compose up -d
-# This script needs some work as OpenWrt 22.03.0 is not working very well with docker right now.
-# If you run `docker exec -it geph4 ping bing.com` and it is not working,
-# your docker container is also not getting the internet connection to connect to your hosted geph4 server.
-# Currently the workaround is to reboot the router.
-```
-Now the sample config file is copied to `/root/geph4/geph4.conf`. Open the file with `nano /root/geph4/geph4.conf` and change it the way you like. However, the following options are recommended.
-```
-...
-OPTIONS="--dns-listen 0.0.0.0:5053 --socks5-listen 0.0.0.0:9909 --http-listen 0.0.0.0:9910 ...
-...
-```
-To work around DNS pollution, we will use `https-dns-proxy` to provide DNS services over Geph4's socks5 connection. However, we can still expose Geph4's builtin proxied DNS for troubleshooting. We also need to expose our socks5 port for `redsocks`, so `--socks5-listen 0.0.0.0:9909` is mandatory. We also expose http proxy for programs without socks5 support to force them using proxy temporarily. If you want to change the port, you need to update `/root/docker-compose.yml` as well as `/etc/dnsmasq.d/*.conf`.
-
-You can test your connection within OpenWrt by running `https_proxy=socks5h://172.17.0.2:9909 curl https://google.com`. Require curl installation since DNS is currently not work, and wget does not support socks5h protocol.
-
 ## Set up redsocks
-Now we can set redsocks as a transparent proxy. Below is the minimum setting for redsocks to work.
+Assuming you have a socks5 based proxy already set up, we can config redsocks as a transparent proxy. Below is the minimum setting for redsocks to work.
 ```
 cat << EOF > /etc/redsocks.conf
 base {
@@ -83,8 +37,8 @@ base {
 redsocks {
         local_ip = 192.168.1.1;
         local_port = 12345;
-        ip = 172.17.0.2;
-        port = 9909;
+        ip = 192.168.1.2;
+        port = 7891;
         type = socks5;
 }
 EOF
@@ -117,7 +71,7 @@ First we need to do a little bootstrapping. We will generate our ipset rules usi
 mkdir /etc/dnsmasq.d
 printf "server=/githubusercontent.com/127.0.0.1#5053\nipset=/githubusercontent.com/gfwlist\nserver=/github.com/127.0.0.1#5053\nipset=/github.com/gfwlist" > /etc/dnsmasq.d/github.conf
 uci set dhcp.@dnsmasq[-1].confdir="/etc/dnsmasq.d"
-uci set https-dns-proxy.@https-dns-proxy[1].proxy_server='socks5h://172.17.0.2:9909'
+uci set https-dns-proxy.@https-dns-proxy[1].proxy_server='socks5h://192.168.1.2:7891'
 uci set https-dns-proxy.@https-dns-proxy[1].listen_addr='0.0.0.0'
 # If you are in China you might also want to try different DNS provider
 uci commit
@@ -193,3 +147,56 @@ There are three ways to workaround this issue:
 2. Next is setting up [Extroot](https://openwrt.org/docs/guide-user/additional-software/extroot_configuration) if you are only short on storage. Some newer devices like Linksys E8450 / Belkin RT3200 has 512M memory but only 128M flash with a slow USB 2.0 port. Not a great NAS candidate but has everything to get a Extroot environment up and running.
 
 3. The final way is simply running Geph4 service externally. Many existing OpenWrt capable routers are running on MIPS, which is not only slow, but also unsupported by one of [Geph4's dependency](https://github.com/briansmith/ring/issues/562), so no binary will be available. You can put Geph4 on a secondary SBC and keep existing network configuration untouched. In this case you need to change redsocks and firewall rules to point at the correct server.
+
+## Appendix C: Install Geph4 on OpenWrt
+Below is a section included in the earlier revision of this tutorial. Currently installing docker on OpenWrt is not recommended, and the guide below might be broken.
+
+We will use docker-compose to install [Geph4](https://github.com/docker-geph/geph4), which is the recommended way from [docker-geph](https://github.com/docker-geph).
+```sh
+opkg install dockerd docker-compose
+# And add the 2 fixes from: https://forum.openwrt.org/t/nftables-vs-dockerd/132588/8
+# and https://forum.openwrt.org/t/no-internet-access-from-docker-continers-hosted-on-openwrt/136848/10
+service dockerd stop
+service dockerd ucidel
+service dockerd boot
+uci add firewall forwarding
+uci set firewall.@forwarding[-1].src='docker'
+uci set firewall.@forwarding[-1].dest='wan'
+uci set dockerd.firewall.extra_iptables_args='--match conntrack ! --ctstate RELATED,ESTABLISHED'
+uci commit
+service firewall restart
+service dockerd restart
+cat << EOF > /root/docker-compose.yml
+services:
+  geph4:
+    image: dockergeph/geph4:v4.5.2-alpha.2
+    container_name: geph4
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Shanghai
+    volumes:
+      - /root/geph4:/config
+    ports:
+      - 9909:9909
+      - 9910:9910
+      - 5055:5053/udp
+    network_mode: bridge
+    restart: unless-stopped
+EOF
+cd /root
+docker-compose up -d
+# This script needs some work as OpenWrt 22.03.0 is not working very well with docker right now.
+# If you run `docker exec -it geph4 ping bing.com` and it is not working,
+# your docker container is also not getting the internet connection to connect to your hosted geph4 server.
+# Currently the workaround is to reboot the router.
+```
+Now the sample config file is copied to `/root/geph4/geph4.conf`. Open the file with `nano /root/geph4/geph4.conf` and change it the way you like. However, the following options are recommended.
+```
+...
+OPTIONS="--dns-listen 0.0.0.0:5053 --socks5-listen 0.0.0.0:9909 --http-listen 0.0.0.0:9910 ...
+...
+```
+To work around DNS pollution, we will use `https-dns-proxy` to provide DNS services over Geph4's socks5 connection. However, we can still expose Geph4's builtin proxied DNS for troubleshooting. We also need to expose our socks5 port for `redsocks`, so `--socks5-listen 0.0.0.0:9909` is mandatory. We also expose http proxy for programs without socks5 support to force them using proxy temporarily. If you want to change the port, you need to update `/root/docker-compose.yml` as well as `/etc/dnsmasq.d/*.conf`.
+
+You can test your connection within OpenWrt by running `https_proxy=socks5h://172.17.0.2:9909 curl https://google.com`. Require curl installation since DNS is currently not work, and wget does not support socks5h protocol.
