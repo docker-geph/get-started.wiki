@@ -9,7 +9,7 @@ This tutorial has been updated to better work with other socks5 proxies.
 First we will install some necessary packages. Note that the `dnsmasq` shipped with OpenWrt does not support ipset or nftset, and `dnsmasq-full` only support ipset so far. This forces us to install the legacy tools:
 ```sh
 opkg update
-opkg install dnsmasq-full redsocks coreutils-base64 luci-app-https-dns-proxy ipset iptables-nft iptables-mod-nat-extra nano
+opkg install dnsmasq-full redsocks coreutils-base64 luci-app-https-dns-proxy ipset iptables-nft kmod-ipt-nat nano
 # Disable global https-dns-proxy
 uci set https-dns-proxy.config.force_dns=0
 uci set https-dns-proxy.config.dnsmasq_config_update='-'
