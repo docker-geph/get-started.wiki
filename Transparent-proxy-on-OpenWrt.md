@@ -1,18 +1,16 @@
 ## Introduction
-The following guide is based on [official OpenWrt 22.03.3](https://firmware-selector.openwrt.org/?version=22.03.3) with a working [`opkg`](https://openwrt.org/docs/guide-user/additional-software/opkg#adjust_repositories) and [SSH](https://openwrt.org/docs/guide-quick-start/sshadministration) connection.
+The following guide is based on [official OpenWrt 23.05.0](https://firmware-selector.openwrt.org/?version=23.05.0) with a working [`opkg`](https://openwrt.org/docs/guide-user/additional-software/opkg#adjust_repositories) and [SSH](https://openwrt.org/docs/guide-quick-start/sshadministration) connection.
 
-The core idea of this setup is to use [redsocks](https://github.com/darkk/redsocks) to sit in front of [Geph4](https://github.com/docker-geph/geph4) to work as a transparent proxy. Then configure dnsmasq to add [gfwlist](https://github.com/gfwlist/gfwlist) domains into a ipset rule so iptables can forward those packets to our proxy. We will also deal with DNS pollution so dnsmasq can set the right IP address.
-
-This tutorial has been updated to better work with other socks5 proxies.
+The core idea of this setup is to use [redsocks](https://github.com/darkk/redsocks) to sit in front of SOCKS5 proxy such as [Geph4](https://github.com/docker-geph/geph4) to work as a transparent proxy. Then configure dnsmasq to add [gfwlist](https://github.com/gfwlist/gfwlist) domains into a ipset rule so iptables can forward those packets to our proxy. We will also deal with DNS pollution so dnsmasq can set the right IP address.
 
 ## Package installation
 First we will install some necessary packages. Note that the `dnsmasq` shipped with OpenWrt does not support ipset or nftset, and `dnsmasq-full` only support ipset so far. This forces us to install the legacy tools:
 ```sh
 opkg update
-opkg install dnsmasq-full redsocks coreutils-base64 luci-app-https-dns-proxy ipset iptables-nft kmod-ipt-nat nano
+opkg install dnsmasq-full redsocks coreutils-base64 nano luci-app-https-dns-proxy
 # Disable global https-dns-proxy
 uci set https-dns-proxy.config.force_dns=0
-uci set https-dns-proxy.config.dnsmasq_config_update='-'
+uci set https-dns-proxy.config.dnsmasq_config_update="-"
 uci commit
 # Need to stop and start to reset dnsmasq settings
 service https-dns-proxy stop
@@ -27,19 +25,26 @@ rm /tmp/dnsmasq-full*.ipk /etc/config/dhcp-opkg
 ```
 
 ## Set up redsocks
-Assuming you have a socks5 based proxy already set up, we can config redsocks as a transparent proxy. Below is the minimum setting for redsocks to work.
-```
+Assuming you have a socks5 based proxy already set up, we can config redsocks as a transparent proxy. Below is the recommended setting for redsocks to work.
+```sh
+ROUTER_IP=192.168.1.1
+ROUTER_PORT=20000
+PROXY_IP=192.168.1.2
+PROXY_PORT=7891
 cat << EOF > /etc/redsocks.conf
 base {
-        daemon = on;
-        redirector = iptables;
+  daemon = on;
+  redirector = iptables;
+  rlimit_nofile = 65535;
+  redsocks_conn_max = 65535;
 }
 redsocks {
-        local_ip = 192.168.1.1;
-        local_port = 12345;
-        ip = 192.168.1.2;
-        port = 7891;
-        type = socks5;
+  local_ip = $ROUTER_IP;
+  local_port = $ROUTER_PORT;
+  ip = $PROXY_IP;
+  port = $PROXY_PORT;
+  type = socks5;
+  listenq = 512;
 }
 EOF
 service redsocks stop
@@ -50,11 +55,13 @@ You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.
 
 ## Set up iptables
 Finally we can configure iptables to forward our requests.
-```
+```sh
 cat << EOF >> /etc/firewall.user
-ipset create gfwlist hash:ip
-iptables -t nat -A PREROUTING -i br-lan -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.1.1:12345
-iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination 192.168.1.1:12345
+nft add set inet fw4 gfwlist { type ipv4_addr \; flags interval \; }
+nft add set inet fw4 gfwlist6 { type ipv6_addr \; flags interval \; }
+# NEED NFT RULES!
+# iptables -t nat -A PREROUTING -i br-lan -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination $ROUTER_IP:$ROUTER_PORT
+# iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination $ROUTER_IP:$ROUTER_PORT
 EOF
 uci add firewall include
 uci set firewall.@include[-1].type=script
@@ -69,27 +76,32 @@ Beware we use `DNAT` instead of `REDIRECT` like what most other guides are sugge
 First we need to do a little bootstrapping. We will generate our ipset rules using [gfwlist2dnsmasq](https://github.com/docker-geph/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
 ```sh
 mkdir /etc/dnsmasq.d
-printf "server=/githubusercontent.com/127.0.0.1#5053\nipset=/githubusercontent.com/gfwlist\nserver=/github.com/127.0.0.1#5053\nipset=/github.com/gfwlist" > /etc/dnsmasq.d/github.conf
+cat << EOF > /etc/dnsmasq.d/github.conf
+server=/githubusercontent.com/127.0.0.1#5053
+nftset=/githubusercontent.com/4#inet#fw4#gfwlist,6#inet#fw4#gfwlist6
+server=/github.com/127.0.0.1#5053
+nftset=/github.com/4#inet#fw4#gfwlist,6#inet#fw4#gfwlist6
+EOF
 uci set dhcp.@dnsmasq[-1].confdir="/etc/dnsmasq.d"
-uci set https-dns-proxy.@https-dns-proxy[1].proxy_server='socks5h://192.168.1.2:7891'
-uci set https-dns-proxy.@https-dns-proxy[1].listen_addr='0.0.0.0'
+uci set https-dns-proxy.@https-dns-proxy[0].proxy_server="socks5h://$PROXY_IP:$PROXY_PORT"
+uci set https-dns-proxy.@https-dns-proxy[0].listen_addr="0.0.0.0"
 # If you are in China you might also want to try different DNS provider
 uci commit
 service dnsmasq restart
 service https-dns-proxy restart
 ```
 
-You can install drill and run `drill @192.168.1.1 -p 5053 github.com` & `drill @192.168.1.1 github.com` to make sure DNS is now working. You can try changing the Resolver for the last entry (the one with port 5053) if the default one (Google) is not working for you.
+You can install drill and run `drill @$ROUTER_IP -p 5053 github.com` & `drill @$ROUTER_IP github.com` to make sure DNS is now working. You can try changing the Resolver for the last entry (the one with port 5053) if the default one (Cloudflare) is not working for you.
 
 ## Set up gfwlist2dnsmasq
 Now we have set up our transparent proxy. We will test it by installing `gfwlist2dnsmasq`.
 ```sh
 mkdir -p /usr/local/bin
 wget -O /usr/local/bin/gfwlist2dnsmasq.sh https://raw.githubusercontent.com/docker-geph/gfwlist2dnsmasq/master/gfwlist2dnsmasq.sh
-# Alternatively: https_proxy=http://172.17.0.2:9910 curl -L https://raw.githubusercontent.com/docker-geph/gfwlist2dnsmasq/master/gfwlist2dnsmasq.sh > /usr/local/bin/gfwlist2dnsmasq.sh
+# Alternatively: https_proxy=socks5h://$PROXY_IP:$PROXY_PORT curl -L https://raw.githubusercontent.com/docker-geph/gfwlist2dnsmasq/master/gfwlist2dnsmasq.sh > /usr/local/bin/gfwlist2dnsmasq.sh
 # However, wget should work if everything is right.
 chmod +x /usr/local/bin/gfwlist2dnsmasq.sh
-/usr/local/bin/gfwlist2dnsmasq.sh -s gfwlist -o /etc/dnsmasq.d/gfwlist.conf
+/usr/local/bin/gfwlist2dnsmasq.sh --nftset4 gfwlist --nftset6 gfwlist6 -o /etc/dnsmasq.d/gfwlist.conf
 service dnsmasq restart
 ```
 If everything goes right you have gfwlist installed.
@@ -97,12 +109,12 @@ If everything goes right you have gfwlist installed.
 ## Add cron job for gfwlist2dnsmasq
 Also set up a cron job to update the list automatically.
 ```sh
-echo "0 0 * * * sh /usr/local/bin/gfwlist2dnsmasq.sh -d 127.0.0.1 -p 5053 -s gfwlist --exclude-domain-file /root/whitelist.conf --extra-domain-file /root/gfwlist.conf -o /etc/dnsmasq.d/gfwlist.conf && service dnsmasq restart" >> /etc/crontabs/root
+echo "0 0 * * * sh /usr/local/bin/gfwlist2dnsmasq.sh -d 127.0.0.1 -p 5053 --nftset gfwlist --nftset6 gfwlist6 --exclude-domain-file /root/whitelist.conf --extra-domain-file /root/gfwlist.conf -o /etc/dnsmasq.d/gfwlist.conf && service dnsmasq restart" >> /etc/crontabs/root
 ```
 
 ## Appendix A: .bash_profile
 
-```
+```sh
 gfwlist() {
     nano /root/gfwlist.conf
     read c0 c1 c2 c3 c4 cmd <<< "$(grep "gfwlist" /etc/crontabs/root | head -n 1)"
@@ -160,9 +172,9 @@ service dockerd stop
 service dockerd ucidel
 service dockerd boot
 uci add firewall forwarding
-uci set firewall.@forwarding[-1].src='docker'
-uci set firewall.@forwarding[-1].dest='wan'
-uci set dockerd.firewall.extra_iptables_args='--match conntrack ! --ctstate RELATED,ESTABLISHED'
+uci set firewall.@forwarding[-1].src="docker"
+uci set firewall.@forwarding[-1].dest="wan"
+uci set dockerd.firewall.extra_iptables_args="--match conntrack ! --ctstate RELATED,ESTABLISHED"
 uci commit
 service firewall restart
 service dockerd restart
@@ -192,7 +204,7 @@ docker-compose up -d
 # Currently the workaround is to reboot the router.
 ```
 Now the sample config file is copied to `/root/geph4/geph4.conf`. Open the file with `nano /root/geph4/geph4.conf` and change it the way you like. However, the following options are recommended.
-```
+```sh
 ...
 OPTIONS="--dns-listen 0.0.0.0:5053 --socks5-listen 0.0.0.0:9909 --http-listen 0.0.0.0:9910 ...
 ...
