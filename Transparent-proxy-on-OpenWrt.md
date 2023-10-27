@@ -59,9 +59,10 @@ Finally we can configure iptables to forward our requests.
 cat << EOF >> /etc/firewall.user
 nft add set inet fw4 gfwlist { type ipv4_addr \; flags interval \; }
 nft add set inet fw4 gfwlist6 { type ipv6_addr \; flags interval \; }
-# NEED NFT RULES!
 # iptables -t nat -A PREROUTING -i br-lan -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination $ROUTER_IP:$ROUTER_PORT
+nft add rule inet fw4 dstnat_lan meta l4proto tcp ip daddr @gfwlist dnat ip to $ROUTER_IP:$ROUTER_PORT
 # iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination $ROUTER_IP:$ROUTER_PORT
+nft add rule inet fw4 output_wan meta l4proto tcp ip daddr @gfwlist dnat ip to $ROUTER_IP:$ROUTER_PORT
 EOF
 uci add firewall include
 uci set firewall.@include[-1].type=script
@@ -109,7 +110,7 @@ If everything goes right you have gfwlist installed.
 ## Add cron job for gfwlist2dnsmasq
 Also set up a cron job to update the list automatically.
 ```sh
-echo "0 0 * * * sh /usr/local/bin/gfwlist2dnsmasq.sh -d 127.0.0.1 -p 5053 --nftset gfwlist --nftset6 gfwlist6 --exclude-domain-file /root/whitelist.conf --extra-domain-file /root/gfwlist.conf -o /etc/dnsmasq.d/gfwlist.conf && service dnsmasq restart" >> /etc/crontabs/root
+echo "0 0 * * * sh /usr/local/bin/gfwlist2dnsmasq.sh -d 127.0.0.1 -p 5053 --nftset4 gfwlist --nftset6 gfwlist6 --exclude-domain-file /root/whitelist.conf --extra-domain-file /root/gfwlist.conf -o /etc/dnsmasq.d/gfwlist.conf && service dnsmasq restart" >> /etc/crontabs/root
 ```
 
 ## Appendix A: .bash_profile
