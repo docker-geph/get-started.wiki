@@ -1,10 +1,10 @@
 ## Introduction
 The following guide is based on [official OpenWrt 23.05.0](https://firmware-selector.openwrt.org/?version=23.05.0) with a working [`opkg`](https://openwrt.org/docs/guide-user/additional-software/opkg#adjust_repositories) and [SSH](https://openwrt.org/docs/guide-quick-start/sshadministration) connection.
 
-The core idea of this setup is to use [redsocks](https://github.com/darkk/redsocks) to sit in front of SOCKS5 proxy such as [Geph4](https://github.com/docker-geph/geph4) to work as a transparent proxy. Then configure dnsmasq to add [gfwlist](https://github.com/gfwlist/gfwlist) domains into a ipset rule so iptables can forward those packets to our proxy. We will also deal with DNS pollution so dnsmasq can set the right IP address.
+The core idea of this setup is to use [redsocks](https://github.com/darkk/redsocks) to sit in front of SOCKS5 proxy such as [Geph4](https://github.com/docker-geph/geph4) to work as a transparent proxy. Then configure dnsmasq to add [gfwlist](https://github.com/gfwlist/gfwlist) domains into a nftset rule so nftables can forward those packets to our proxy. We will also deal with DNS pollution so dnsmasq can set the right IP address.
 
 ## Package installation
-First we will install some necessary packages. Note that the `dnsmasq` shipped with OpenWrt does not support ipset or nftset, and `dnsmasq-full` only support ipset so far. This forces us to install the legacy tools:
+First we will install some necessary packages.
 ```sh
 opkg update
 opkg install dnsmasq-full redsocks coreutils-base64 nano luci-app-https-dns-proxy
@@ -51,18 +51,17 @@ service redsocks stop
 sleep 1
 service redsocks start
 ```
-You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.conf.example). Remember to change `local_ip` to match the interface's IP address that you are intended to have transparent proxy, for example `br-lan`. You can have multiple `redsocks` section for each interface you have with different `local_ip`, or using iptables to forward your packet, which is what we are going to do. Note `127.0.0.1` does not seem to work as a valid `local_ip`.
+You can read more [here](https://github.com/darkk/redsocks/blob/master/redsocks.conf.example). Remember to change `local_ip` to match the interface's IP address that you are intended to have transparent proxy, for example `br-lan`. You can have multiple `redsocks` section for each interface you have with different `local_ip`, or using nftables to forward your packet, which is what we are going to do. Note `127.0.0.1` does not seem to work as a valid `local_ip`.
 
-## Set up iptables
-Finally we can configure iptables to forward our requests.
+## Set up firewall
+Finally we can configure firewall to forward our requests.
 ```sh
 cat << EOF >> /etc/firewall.user
-nft add set inet fw4 gfwlist { type ipv4_addr \; flags interval \; }
-nft add set inet fw4 gfwlist6 { type ipv6_addr \; flags interval \; }
-# iptables -t nat -A PREROUTING -i br-lan -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination $ROUTER_IP:$ROUTER_PORT
+nft "add set inet fw4 gfwlist { type ipv4_addr; flags interval; }"
+nft "add set inet fw4 gfwlist6 { type ipv6_addr; flags interval; }"
 nft add rule inet fw4 dstnat_lan meta l4proto tcp ip daddr @gfwlist dnat ip to $ROUTER_IP:$ROUTER_PORT
-# iptables -t nat -A OUTPUT -p tcp -m set --match-set gfwlist dst -j DNAT --to-destination $ROUTER_IP:$ROUTER_PORT
-nft add rule inet fw4 output_wan meta l4proto tcp ip daddr @gfwlist dnat ip to $ROUTER_IP:$ROUTER_PORT
+nft "add chain inet fw4 dstnat_output { type nat hook output priority -100; policy accept; }"
+nft add rule inet fw4 dstnat_output meta l4proto tcp ip daddr @gfwlist dnat ip to $ROUTER_IP:$ROUTER_PORT
 EOF
 uci add firewall include
 uci set firewall.@include[-1].type=script
@@ -74,7 +73,7 @@ service firewall restart
 Beware we use `DNAT` instead of `REDIRECT` like what most other guides are suggesting. This is because request originated from OpenWrt (`OUTPUT` chain) or from other interfaces (`PREROUTING` chain) will have different `SRC` IP, which will be rejected by redsocks if we use `REDIRECT`.
 
 ## Bootstrap DNS
-First we need to do a little bootstrapping. We will generate our ipset rules using [gfwlist2dnsmasq](https://github.com/docker-geph/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
+First we need to do a little bootstrapping. We will generate our nftset rules using [gfwlist2dnsmasq](https://github.com/docker-geph/gfwlist2dnsmasq). However, without the generated rule one cannot access GitHub within a censored network. We will create a very basic rule first to download gfwlist2dnsmasq later on.
 ```sh
 mkdir /etc/dnsmasq.d
 cat << EOF > /etc/dnsmasq.d/github.conf
